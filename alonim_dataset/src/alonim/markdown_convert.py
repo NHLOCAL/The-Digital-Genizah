@@ -88,46 +88,53 @@ def sort_page_elements(page_elements: list[dict], page_width: float) -> tuple[li
     if not page_width or not page_elements:
         return page_elements, []
 
-    right_col: list[dict] = []
-    left_col: list[dict] = []
-    interrupting_blocks: list[dict] = []
-    footnotes: list[dict] = []
-    center_margin = page_width * 0.1
-    page_center = page_width / 2
+    def geometry(item):
+        try:
+            bbox = item["prov"][0]["bbox"]
+            top = float(bbox["t"])
+            return (-top if str(bbox.get("coord_origin", "BOTTOMLEFT")).upper() == "TOPLEFT"
+                    else top), float(bbox["l"]), float(bbox["r"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            return float("-inf"), None, None
 
-    for item in page_elements:
-        label = item.get("label", "")
-        if label in {"page_footer", "page_header"}:
+    center = page_width / 2
+    margin = page_width * 0.1
+    ordered = []
+    footnotes = []
+    band = []
+
+    def flush():
+        columns = {side for side, _ in band}
+        # Only impose RTL column order when both columns are present in this band.
+        if {"right", "left"} <= columns:
+            ordered.extend(item for side in ("right", "left", "other")
+                           for column, item in band if column == side)
+        else:
+            ordered.extend(item for _, item in band)
+        band.clear()
+
+    for item in sorted(page_elements, key=lambda x: geometry(x)[0], reverse=True):
+        label = item.get("label")
+        if label in {"page_header", "page_footer"}:
             continue
         if label == "footnote":
             footnotes.append(item)
             continue
-
-        try:
-            bbox = item["prov"][0]["bbox"]
-            item_left = bbox["l"]
-            item_right = bbox["r"]
-            item_width = item_right - item_left
-        except (KeyError, IndexError, TypeError):
-            interrupting_blocks.append(item)
-            continue
-
-        if item.get("is_framed") or item_width > page_width * 0.65:
-            interrupting_blocks.append(item)
-        elif item_right < page_center + center_margin:
-            left_col.append(item)
-        elif item_left > page_center - center_margin:
-            right_col.append(item)
+        _, left, right = geometry(item)
+        if left is None or right is None:
+            band.append(("other", item))
+        elif right - left > page_width * 0.65 or (
+            left < center - margin and right > center + margin
+        ):
+            flush()
+            ordered.append(item)
+        elif (left + right) / 2 > center:
+            band.append(("right", item))
         else:
-            interrupting_blocks.append(item)
+            band.append(("left", item))
 
-    sort_key = lambda item: item.get("prov", [{}])[0].get("bbox", {}).get("t", 0)
-    for group in (interrupting_blocks, right_col, left_col, footnotes):
-        group.sort(key=sort_key, reverse=True)
-
-    body_items = interrupting_blocks + right_col + left_col
-    body_items.sort(key=sort_key, reverse=True)
-    return body_items, footnotes
+    flush()
+    return ordered, footnotes
 
 
 def markdown_for_item(item: dict) -> str:
